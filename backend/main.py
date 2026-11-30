@@ -81,6 +81,49 @@ def _cache_put(url: str, payload: dict) -> None:
         _extract_cache.pop(oldest, None)
     _extract_cache[url] = (time.time(), payload)
 
+# Render/datacenter IPs often get YouTube player API 403s. These clients are
+# less likely to demand a web PO token, so try them before yt-dlp defaults.
+YOUTUBE_PLAYER_CLIENT_FALLBACKS = [
+    ["android", "android_vr"],       # can yield pre-muxed format 18 with audio
+    ["tv_downgraded", "tv"],         # TV clients usually do not need a web PO token
+    ["web_embedded", "web"],         # last resort with PO token provider, if present
+]
+
+def _with_youtube_player_clients(opts: dict, clients: list[str]) -> dict:
+    attempt = dict(opts)
+    extractor_args = dict(attempt.get("extractor_args") or {})
+    youtube_args = dict(extractor_args.get("youtube") or {})
+    youtube_args["player_client"] = clients
+    extractor_args["youtube"] = youtube_args
+    attempt["extractor_args"] = extractor_args
+    return attempt
+
+def _extract_info_with_fallback(url: str, opts: dict, *, youtube_video: bool = False, do_download: bool = False, cleanup_dir: str | None = None) -> dict:
+    attempts: list[dict] = [opts]
+    if youtube_video:
+        attempts.extend(_with_youtube_player_clients(opts, clients) for clients in YOUTUBE_PLAYER_CLIENT_FALLBACKS)
+
+    last_error: Exception | None = None
+    for attempt_opts in attempts:
+        try:
+            with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                info = ydl.extract_info(url, download=do_download)
+            if info and (info.get("url") or info.get("formats") or info.get("entries")):
+                return info
+            last_error = Exception("No media data returned")
+        except Exception as e:
+            last_error = e
+            if do_download and cleanup_dir:
+                # Partial files from a failed attempt can poison the next one.
+                try:
+                    for name in os.listdir(cleanup_dir):
+                        path = os.path.join(cleanup_dir, name)
+                        if os.path.isfile(path):
+                            os.remove(path)
+                except Exception:
+                    pass
+    raise last_error or Exception("Failed to extract media")
+
 def _estimate_size_bytes(f: dict, duration: float) -> int | None:
     tbr = f.get("tbr") or 0
     if tbr and duration:
@@ -172,13 +215,30 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
 @app.get("/health")
 def health():
     import shutil as _shutil
+    import urllib.request
+    from urllib.error import HTTPError
     deno = _shutil.which("deno")
     try:
         import yt_dlp.version as _v
         yv = getattr(_v, "__version__", "unknown")
     except Exception:
         yv = "unknown"
-    return {"ok": True, "cookiesLoaded": bool(cookies_args().get("cookiefile")), "yt_dlp": yv, "deno": bool(deno)}
+    pot_server = False
+    try:
+        urllib.request.urlopen("http://127.0.0.1:4416/", timeout=1).close()
+        pot_server = True
+    except HTTPError:
+        pot_server = True  # server answered, even if path is not a valid endpoint
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "cookiesLoaded": bool(cookies_args().get("cookiefile")),
+        "proxySet": bool(os.getenv("PROXY") or os.getenv("YTDLP_PROXY")),
+        "yt_dlp": yv,
+        "deno": bool(deno),
+        "potServer": pot_server,
+    }
 
 @app.post("/api/extract")
 def extract(req: ExtractRequest):
@@ -217,9 +277,9 @@ def extract(req: ExtractRequest):
         ydl_opts["playlistend"] = 50
         # IMPORTANT: do NOT skip authcheck for mixes/RD playlists; webpage session sets required consent cookies.
 
+    youtube_video = ("youtube.com/watch" in url.lower() or "youtu.be/" in url.lower())
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        info = _extract_info_with_fallback(url, ydl_opts, youtube_video=youtube_video)
     except Exception as e:
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
         if is_playlist_page and ("403" in msg or "Unable to download API page" in msg):
@@ -229,8 +289,7 @@ def extract(req: ExtractRequest):
             # Force full session: webpage first, then API with consent cookies.
             retry_opts["extractor_args"] = {"youtubetab": {"skip": []}}
             try:
-                with yt_dlp.YoutubeDL(retry_opts) as ydl:
-                    info = ydl.extract_info(url, download=False)
+                info = _extract_info_with_fallback(url, retry_opts, youtube_video=False)
             except Exception as e2:
                 msg2 = re.sub(r"\x1b\[[0-9;]*m", "", str(e2))
                 raise HTTPException(status_code=400, detail=msg2[:300] or "Failed to extract media")
@@ -356,14 +415,17 @@ def download(background_tasks: BackgroundTasks, url: str = "", title: str = "vid
             **ydl_opts_extra,
         }
         try:
+            youtube_video = ("youtube.com/watch" in source.lower() or "youtu.be/" in source.lower())
+            info = _extract_info_with_fallback(
+                source, ydl_opts, youtube_video=youtube_video, do_download=True, cleanup_dir=tmpdir
+            )
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(source, download=True)
                 filename = ydl.prepare_filename(info)
-                # merge_output_format may change ext
-                base, _ = os.path.splitext(filename)
-                mp4_candidate = base + ".mp4"
-                if os.path.exists(mp4_candidate):
-                    filename = mp4_candidate
+            # merge_output_format may change ext
+            base, _ = os.path.splitext(filename)
+            mp4_candidate = base + ".mp4"
+            if os.path.exists(mp4_candidate):
+                filename = mp4_candidate
         except Exception as e:
             _cleanup_path(tmpdir)
             msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
