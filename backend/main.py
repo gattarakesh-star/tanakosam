@@ -216,28 +216,37 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
 def health():
     import shutil as _shutil
     import urllib.request
-    from urllib.error import HTTPError
     deno = _shutil.which("deno")
     try:
         import yt_dlp.version as _v
         yv = getattr(_v, "__version__", "unknown")
     except Exception:
         yv = "unknown"
-    pot_server = False
+
+    # Probe the bgutil PO token provider server on its default port.
+    pot = "unreachable"
     try:
-        urllib.request.urlopen("http://127.0.0.1:4416/", timeout=1).close()
-        pot_server = True
-    except HTTPError:
-        pot_server = True  # server answered, even if path is not a valid endpoint
+        with urllib.request.urlopen("http://127.0.0.1:4416/ping", timeout=3) as r:
+            pot = "up" if r.status == 200 else f"http {r.status}"
+    except Exception as ex:
+        pot = f"down ({type(ex).__name__})"
+
+    # Check that the yt-dlp PO token provider plugin module is importable.
+    plugin_loaded = False
+    try:
+        from yt_dlp.extractor.youtube.pot.provider import PoTokenProvider  # noqa: F401
+        plugin_loaded = True
     except Exception:
         pass
+
     return {
         "ok": True,
         "cookiesLoaded": bool(cookies_args().get("cookiefile")),
         "proxySet": bool(os.getenv("PROXY") or os.getenv("YTDLP_PROXY")),
         "yt_dlp": yv,
         "deno": bool(deno),
-        "potServer": pot_server,
+        "potProvider": pot,
+        "potPluginLoaded": plugin_loaded,
     }
 
 @app.post("/api/extract")
