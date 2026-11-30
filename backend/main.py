@@ -190,6 +190,33 @@ def extract(req: ExtractRequest):
             "type": "video",
         }]
 
+    # Best-effort size enrichment for formats missing size.
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _head_size(f):
+        if f.get("size"):
+            return None
+        furl = f.get("url")
+        if not furl or not furl.startswith("http"):
+            return None
+        try:
+            req = urllib.request.Request(furl, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    return int(cl)
+        except Exception:
+            return None
+        return None
+
+    targets = formats[:8]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(_head_size, targets))
+    for f, size in zip(targets, results):
+        if size and not f.get("size"):
+            f["size"] = size
+
     return {
         "title": info.get("title"),
         "thumbnail": info.get("thumbnail"),
