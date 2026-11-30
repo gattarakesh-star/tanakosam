@@ -33,9 +33,14 @@ def is_supported(url: str) -> bool:
     return any(d in url.lower() for d in SUPPORTED_DOMAINS)
 
 def cookies_args() -> dict:
-    path = os.getenv("COOKIES_FILE", "cookies.txt")
-    if path and os.path.exists(path):
-        return {"cookiefile": path}
+    configured = os.getenv("COOKIES_FILE", "cookies.txt")
+    candidates = [configured]
+    if not os.path.isabs(configured):
+        base = os.path.dirname(os.path.abspath(__file__))
+        candidates.append(os.path.join(base, configured))
+    for path in candidates:
+        if path and os.path.exists(path):
+            return {"cookiefile": path}
     return {}
 
 def pick_formats(info: dict) -> list[dict[str, Any]]:
