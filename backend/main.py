@@ -4,9 +4,9 @@ import shutil
 import tempfile
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 import yt_dlp
 
@@ -74,12 +74,9 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
         has_audio = acodec not in (None, "none")
 
         if has_video:
-            # Skip video-only streams to avoid silent downloads; prefer combined formats.
-            if not has_audio:
-                continue
             label = f"{height}p" if height else (f.get("format_note") or f.get("resolution") or "Video")
             quality = f"{height}p" if height else label
-            key = ("video", int(height), ext, format_id)
+            key = ("video", int(height), ext, bool(has_audio))
             if key in seen:
                 continue
             seen.add(key)
@@ -127,7 +124,7 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
         })
 
     # Prefer combined video+audio, then video, then audio
-    out.sort(key=lambda x: (x.get("type") != "video", not x.get("has_audio", False), -(x.get("height") or 0)))
+    out.sort(key=lambda x: (x.get("type") != "video", -(x.get("height") or 0), not x.get("has_audio", False)))
     dedup = []
     seen2 = set()
     for f in out:
@@ -203,11 +200,76 @@ def extract(req: ExtractRequest):
         "formats": formats,
     }
 
+def _cleanup_path(path: str):
+    try:
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
 @app.get("/api/download")
-def download(url: str, title: str = "video", ext: str = "mp4"):
+def download(background_tasks: BackgroundTasks, url: str = "", title: str = "video", ext: str = "mp4", source: str = "", format_id: str = ""):
+    # Server-side merged download when source (original page URL) is provided.
+    if source:
+        if not is_supported(source):
+            raise HTTPException(status_code=400, detail="Unsupported source URL")
+        tmpdir = tempfile.mkdtemp(prefix="dl-")
+        outtmpl = os.path.join(tmpdir, "%(title).80s.%(ext)s")
+        fmt = "bv*+ba/best"
+        if format_id and format_id.isdigit():
+            # Requested height like 1080
+            pass
+        if format_id:
+            # If frontend passes a height label like "1080p" or "1080"
+            m = re.match(r"^(\d{3,4})p?$", format_id)
+            if m:
+                h = m.group(1)
+                fmt = f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/best"
+            elif format_id not in ("direct", "default"):
+                fmt = f"{format_id}+bestaudio/{format_id}/bv*+ba/best"
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "format": fmt,
+            "merge_output_format": "mp4",
+            "outtmpl": outtmpl,
+            "concurrent_fragment_downloads": 4,
+            "js_runtimes": {"deno": {}},
+            "remote_components": ["ejs:github"],
+            **cookies_args(),
+        }
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(source, download=True)
+                filename = ydl.prepare_filename(info)
+                # merge_output_format may change ext
+                base, _ = os.path.splitext(filename)
+                mp4_candidate = base + ".mp4"
+                if os.path.exists(mp4_candidate):
+                    filename = mp4_candidate
+        except Exception as e:
+            _cleanup_path(tmpdir)
+            msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
+            raise HTTPException(status_code=400, detail=msg[:300] or "Download failed")
+
+        if not os.path.exists(filename):
+            # pick any file in tmpdir
+            files = [os.path.join(tmpdir, f) for f in os.listdir(tmpdir)]
+            files = [f for f in files if os.path.isfile(f)]
+            if not files:
+                _cleanup_path(tmpdir)
+                raise HTTPException(status_code=500, detail="Download failed: file not created")
+            filename = max(files, key=os.path.getsize)
+
+        background_tasks.add_task(_cleanup_path, tmpdir)
+        download_name = os.path.basename(filename)
+        return FileResponse(filename, filename=download_name, media_type="application/octet-stream")
+
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
     if not url.startswith("http://") and not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="Invalid URL")
-    # Redirect to CDN URL for full-speed download (avoids Render bandwidth bottleneck).
     return RedirectResponse(url=url, status_code=302)

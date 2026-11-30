@@ -198,8 +198,11 @@ export default function Home() {
     const base = normalizeBackendUrl(backendUrl);
     const title = (result?.title || "video").slice(0, 80);
     const ext = selectedFormat.ext || "mp4";
+    const formatId = selectedFormat.quality || selectedFormat.label || selectedFormat.id;
+    const source = result?.sourceUrl || url;
+    // Use server-side merge for video to guarantee audio at high quality.
     const href = base
-      ? `${base}/api/download?url=${encodeURIComponent(selectedFormat.url)}&title=${encodeURIComponent(title)}&ext=${encodeURIComponent(ext)}`
+      ? `${base}/api/download?source=${encodeURIComponent(source)}&format_id=${encodeURIComponent(formatId)}&title=${encodeURIComponent(title)}&ext=${encodeURIComponent(ext)}`
       : selectedFormat.url;
     const a = document.createElement("a");
     a.href = href;
