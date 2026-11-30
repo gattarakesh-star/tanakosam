@@ -1,1 +1,0 @@
-# ClipDrop Media Downloader Backend

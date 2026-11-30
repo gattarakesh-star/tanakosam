@@ -1,0 +1,355 @@
+\"use client\";
+
+import { useEffect, useMemo, useState } from "react";
+
+type Format = {
+  id: string;
+  label: string;
+  ext?: string;
+  url: string;
+  quality?: string;
+  size?: string | number;
+  type?: "video" | "audio" | "image";
+};
+
+type ExtractResult = {
+  title?: string;
+  thumbnail?: string;
+  platform?: string;
+  duration?: string | number;
+  author?: string;
+  formats: Format[];
+  sourceUrl: string;
+};
+
+const STORAGE_KEY = "tanakosam_backend_url";
+
+function detectPlatform(url: string): string {
+  try {
+    const u = new URL(url);
+    const h = u.hostname.replace(/^www\./, "").toLowerCase();
+    if (h.includes("youtube.com") || h === "youtu.be") return "YouTube";
+    if (h.includes("instagram.com")) return "Instagram";
+    if (h.includes("twitter.com") || h.includes("x.com")) return "X / Twitter";
+    if (h.includes("facebook.com") || h.includes("fb.watch")) return "Facebook";
+    return "Link";
+  } catch {
+    return "Link";
+  }
+}
+
+function isSupportedUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    const h = u.hostname.replace(/^www\./, "").toLowerCase();
+    return [
+      "youtube.com", "m.youtube.com", "youtu.be",
+      "instagram.com", "twitter.com", "x.com", "mobile.twitter.com",
+      "facebook.com", "fb.watch", "m.facebook.com",
+    ].some(d => h === d || h.endsWith("." + d));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeBackendUrl(input: string): string {
+  return input.trim().replace(/\/+$/, "");
+}
+
+function formatBytes(size?: string | number): string {
+  if (size === undefined || size === null || size === "") return "";
+  if (typeof size === "string") {
+    if (/kb|mb|gb/i.test(size)) return size;
+    const n = Number(size);
+    if (!Number.isFinite(n)) return size;
+    size = n;
+  }
+  if (!size || size <= 0) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let v = size;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function pickBestFormat(formats: Format[]): Format | null {
+  if (!formats.length) return null;
+  const video = formats.filter(f => f.type !== "audio" && f.type !== "image");
+  const list = video.length ? video : formats;
+  const score = (f: Format) => {
+    const m = (f.quality || f.label || "").match(/(\d{3,4})p?/i);
+    return m ? parseInt(m[1], 10) : 0;
+  };
+  return [...list].sort((a, b) => score(b) - score(a))[0];
+}
+
+async function extractMedia(backendUrl: string, url: string): Promise<ExtractResult> {
+  const endpoint = `${normalizeBackendUrl(backendUrl)}/api/extract`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.detail || data?.message || `Extraction failed (${res.status})`);
+  }
+
+  // Support both simple and ChimtuDrop-like response shapes
+  const rawFormats: any[] = data.formats || data.items?.[0]?.qualities || data.items || [];
+  const formats: Format[] = rawFormats.map((f: any, i: number) => {
+    const urlVal = f.url || f.direct_url || f.downloadUrl || "";
+    const label = f.label || f.quality || f.resolution || (f.height ? `${f.height}p` : f.ext || `Format ${i + 1}`);
+    return {
+      id: String(f.id || f.format_id || i),
+      label,
+      ext: f.ext || f.extension || (f.type === "audio" ? "mp3" : "mp4"),
+      url: urlVal,
+      quality: f.quality || label,
+      size: f.size || f.filesize || f.fileSize || f.filesize_approx,
+      type: f.type || (f.ext === "mp3" || f.acodec && f.vcodec === "none" ? "audio" : "video"),
+    };
+  }).filter(f => f.url);
+
+  // If no formats but top-level download url exists
+  if (!formats.length && (data.downloadUrl || data.url || data.download_url)) {
+    formats.push({
+      id: "default",
+      label: data.quality || "Default",
+      url: data.downloadUrl || data.url || data.download_url,
+      ext: data.ext || "mp4",
+      type: "video",
+    });
+  }
+
+  return {
+    title: data.title || data.metadata?.title || data.items?.[0]?.title,
+    thumbnail: data.thumbnail || data.thumbnailUrl || data.metadata?.thumbnailUrl || data.items?.[0]?.thumbnailUrl,
+    platform: data.platform || data.metadata?.platform,
+    duration: data.duration || data.metadata?.durationSeconds,
+    author: data.author || data.uploader || data.metadata?.author,
+    formats,
+    sourceUrl: url,
+  };
+}
+
+export default function Home() {
+  const [url, setUrl] = useState("");
+  const [backendUrl, setBackendUrl] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<ExtractResult | null>(null);
+  const [selected, setSelected] = useState<string>("");
+
+  useEffect(() => {
+    const saved = localStorage.getItem(STORAGE_KEY) || process.env.NEXT_PUBLIC_BACKEND_URL || "";
+    if (saved) setBackendUrl(saved);
+  }, []);
+
+  const platform = useMemo(() => detectPlatform(url), [url]);
+  const selectedFormat = useMemo(
+    () => result?.formats.find(f => f.id === selected) || null,
+    [result, selected]
+  );
+
+  const saveBackend = () => {
+    const v = normalizeBackendUrl(backendUrl);
+    setBackendUrl(v);
+    localStorage.setItem(STORAGE_KEY, v);
+    setShowSettings(false);
+  };
+
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) setUrl(text.trim());
+    } catch {}
+  };
+
+  const onExtract = async () => {
+    const trimmed = url.trim();
+    if (!trimmed) return setError("Paste a video link first.");
+    if (!isSupportedUrl(trimmed)) return setError("Please paste a valid YouTube, Instagram, X/Twitter, or Facebook link.");
+    if (!normalizeBackendUrl(backendUrl)) {
+      setError("Set your backend URL in Settings first.");
+      setShowSettings(true);
+      return;
+    }
+    setError("");
+    setLoading(true);
+    setResult(null);
+    setSelected("");
+    try {
+      const data = await extractMedia(backendUrl, trimmed);
+      if (!data.formats.length) throw new Error("No downloadable formats found for this link.");
+      setResult(data);
+      const best = pickBestFormat(data.formats);
+      if (best) setSelected(best.id);
+    } catch (e: any) {
+      setError(e?.message || "Failed to fetch media. Check the link or backend.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onDownload = () => {
+    if (!selectedFormat?.url) return;
+    const base = normalizeBackendUrl(backendUrl);
+    const title = (result?.title || "video").slice(0, 80);
+    const ext = selectedFormat.ext || "mp4";
+    const href = base
+      ? `${base}/api/download?url=${encodeURIComponent(selectedFormat.url)}&title=${encodeURIComponent(title)}&ext=${encodeURIComponent(ext)}`
+      : selectedFormat.url;
+    const a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  return (
+    <main className="min-h-screen px-4 py-8 md:py-14">
+      <div className="mx-auto max-w-3xl">
+        <header className="mb-8 flex items-center justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card/70 px-3 py-1 text-xs text-muted">
+              <span className="h-2 w-2 rounded-full bg-accent" />
+              Fast • Clean • No ads
+            </div>
+            <h1 className="mt-4 text-4xl font-semibold tracking-tight md:text-5xl">
+              Tanako<span className="text-accent">sam</span>
+            </h1>
+            <p className="mt-2 max-w-xl text-sm text-muted md:text-base">
+              Download videos from YouTube, Instagram, X/Twitter, and Facebook. Paste a link, pick quality, download.
+            </p>
+          </div>
+          <button
+            onClick={() => setShowSettings(v => !v)}
+            className="rounded-xl border border-border bg-card px-4 py-2 text-sm text-muted hover:text-text hover:border-accent/40 transition"
+          >
+            Settings
+          </button>
+        </header>
+
+        {showSettings && (
+          <section className="mb-6 rounded-2xl border border-border bg-card p-5 shadow-glow">
+            <h2 className="text-sm font-medium">Backend URL</h2>
+            <p className="mt-1 text-xs text-muted">
+              Vercel hosts this frontend. Media extraction needs a backend (FastAPI + yt-dlp). Deploy the included <code className="text-accent2">backend/</code> to Render/Railway and paste its URL here.
+            </p>
+            <div className="mt-3 flex flex-col gap-3 sm:flex-row">
+              <input
+                value={backendUrl}
+                onChange={e => setBackendUrl(e.target.value)}
+                placeholder="https://your-backend.onrender.com"
+                className="w-full rounded-xl border border-border bg-bg px-4 py-3 text-sm outline-none focus:border-accent/60"
+              />
+              <button onClick={saveBackend} className="rounded-xl bg-accent px-5 py-3 text-sm font-medium text-white hover:opacity-90 transition">
+                Save
+              </button>
+            </div>
+          </section>
+        )}
+
+        <section className="rounded-2xl border border-border bg-card/80 p-5 md:p-6 backdrop-blur">
+          <label className="text-sm text-muted">Video URL</label>
+          <div className="mt-2 flex flex-col gap-3 sm:flex-row">
+            <input
+              value={url}
+              onChange={e => setUrl(e.target.value)}
+              onKeyDown={e => e.key === "Enter" && onExtract()}
+              placeholder="Paste YouTube, Instagram, or X link..."
+              className="w-full rounded-xl border border-border bg-bg px-4 py-3.5 text-sm outline-none focus:border-accent/60"
+            />
+            <button onClick={pasteFromClipboard} className="rounded-xl border border-border bg-card2 px-4 py-3.5 text-sm text-muted hover:text-text transition sm:w-auto">
+              Paste
+            </button>
+            <button
+              onClick={onExtract}
+              disabled={loading}
+              className="rounded-xl bg-accent px-6 py-3.5 text-sm font-medium text-white hover:opacity-90 transition disabled:opacity-60 sm:w-auto"
+            >
+              {loading ? "Fetching..." : "Fetch"}
+            </button>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2 text-xs text-muted">
+            {["YouTube", "Instagram", "X / Twitter", "Facebook"].map(p => (
+              <span key={p} className={`rounded-full border px-3 py-1 ${platform === p ? "border-accent/50 text-accent2 bg-accent/10" : "border-border bg-bg/40"}`}>
+                {p}
+              </span>
+            ))}
+          </div>
+
+          {error && (
+            <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+              {error}
+            </div>
+          )}
+        </section>
+
+        {result && (
+          <section className="mt-6 rounded-2xl border border-border bg-card p-5 md:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row">
+              {result.thumbnail ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={result.thumbnail} alt="" className="h-44 w-full rounded-xl object-cover sm:w-72 bg-bg" />
+              ) : (
+                <div className="h-44 w-full rounded-xl bg-bg sm:w-72" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-xs text-accent2">{result.platform || platform}</div>
+                <h2 className="mt-1 text-lg font-medium leading-snug break-words">{result.title || "Untitled media"}</h2>
+                {result.author && <p className="mt-1 text-sm text-muted">{result.author}</p>}
+                <p className="mt-3 text-xs text-muted break-all">{result.sourceUrl}</p>
+              </div>
+            </div>
+
+            <div className="mt-5">
+              <div className="mb-2 text-sm text-muted">Choose quality</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {result.formats.map(f => (
+                  <button
+                    key={f.id}
+                    onClick={() => setSelected(f.id)}
+                    className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition ${
+                      selected === f.id ? "border-accent bg-accent/10" : "border-border bg-bg/30 hover:border-accent/30"
+                    }`}
+                  >
+                    <div>
+                      <div className="text-sm font-medium">{f.label}</div>
+                      <div className="text-xs text-muted uppercase">{f.ext || "mp4"}{f.type === "audio" ? " • audio" : ""}</div>
+                    </div>
+                    <div className="text-xs text-muted">{formatBytes(f.size)}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+              <button
+                onClick={onDownload}
+                disabled={!selectedFormat}
+                className="rounded-xl bg-accent px-6 py-3.5 text-sm font-medium text-white hover:opacity-90 transition disabled:opacity-50"
+              >
+                Download {selectedFormat?.label ? `(${selectedFormat.label})` : ""}
+              </button>
+              {selectedFormat?.url && (
+                <a href={selectedFormat.url} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-border px-6 py-3.5 text-center text-sm text-muted hover:text-text transition">
+                  Open direct link
+                </a>
+              )}
+            </div>
+          </section>
+        )}
+
+        <footer className="mt-10 pb-6 text-center text-xs text-muted">
+          Only download content you own or have permission to use.
+        </footer>
+      </div>
+    </main>
+  );
+}
