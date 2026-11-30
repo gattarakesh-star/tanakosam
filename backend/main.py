@@ -318,6 +318,7 @@ def extract(req: ExtractRequest):
         # failing on sessions where only some formats are usable.
         "format": "all",
         "format_sort": ["res:1080", "fps", "codec:h264"],
+        "socket_timeout": 30,
         "js_runtimes": {"deno": {}},
         "remote_components": ["ejs:github"],
         **cookies_args(),
@@ -459,6 +460,7 @@ def download(background_tasks: BackgroundTasks, url: str = "", title: str = "vid
             "merge_output_format": "mp4",
             "outtmpl": outtmpl,
             "concurrent_fragment_downloads": 4,
+            "socket_timeout": 30,
             "js_runtimes": {"deno": {}},
             "remote_components": ["ejs:github"],
             **cookies_args(),
