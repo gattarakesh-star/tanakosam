@@ -139,7 +139,14 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
 
 @app.get("/health")
 def health():
-    return {"ok": True, "cookiesLoaded": bool(cookies_args().get("cookiefile"))}
+    import shutil as _shutil
+    deno = _shutil.which("deno")
+    try:
+        import yt_dlp.version as _v
+        yv = getattr(_v, "__version__", "unknown")
+    except Exception:
+        yv = "unknown"
+    return {"ok": True, "cookiesLoaded": bool(cookies_args().get("cookiefile")), "yt_dlp": yv, "deno": bool(deno)}
 
 @app.post("/api/extract")
 def extract(req: ExtractRequest):
@@ -156,6 +163,8 @@ def extract(req: ExtractRequest):
         "noplaylist": True,
         # Preference only; do not force a strict format selector that can fail extraction.
         "format_sort": ["res:1080", "fps", "codec:h264"],
+        "js_runtimes": {"deno": {}},
+        "remote_components": ["ejs:github"],
         **cookies_args(),
     }
     try:
