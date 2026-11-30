@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import tempfile
 from typing import Any
 
@@ -32,6 +33,18 @@ class ExtractRequest(BaseModel):
 def is_supported(url: str) -> bool:
     return any(d in url.lower() for d in SUPPORTED_DOMAINS)
 
+def _writable_cookie_path(path: str) -> str:
+    """yt-dlp may try to update cookies; copy read-only secret files to /tmp."""
+    if os.access(path, os.W_OK):
+        return path
+    tmp_path = os.path.join(tempfile.gettempdir(), "yt_cookies.txt")
+    try:
+        shutil.copyfile(path, tmp_path)
+        os.chmod(tmp_path, 0o600)
+        return tmp_path
+    except Exception:
+        return path
+
 def cookies_args() -> dict:
     configured = os.getenv("COOKIES_FILE", "cookies.txt")
     candidates = [configured]
@@ -40,7 +53,7 @@ def cookies_args() -> dict:
         candidates.append(os.path.join(base, configured))
     for path in candidates:
         if path and os.path.exists(path):
-            return {"cookiefile": path}
+            return {"cookiefile": _writable_cookie_path(path)}
     return {}
 
 def pick_formats(info: dict) -> list[dict[str, Any]]:
