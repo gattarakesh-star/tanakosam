@@ -199,15 +199,29 @@ def extract(req: ExtractRequest):
         **cookies_args(),
     }
     if is_playlist_page:
-        ydl_opts["extract_flat"] = "in_playlist"
+        ydl_opts["extract_flat"] = True
         ydl_opts["playlistend"] = 50
+        ydl_opts["extractor_args"] = {"youtubetab": {"skip": ["authcheck"]}}
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-        raise HTTPException(status_code=400, detail=msg[:300] or "Failed to extract media")
+        # Retry playlist with alternate options on 403/API errors
+        if is_playlist_page and ("403" in msg or "Unable to download API page" in msg):
+            retry_opts = {**ydl_opts}
+            retry_opts.pop("extractor_args", None)
+            retry_opts["extract_flat"] = True
+            retry_opts["extractor_args"] = {"youtube": {"player_client": ["mweb", "web"]}}
+            try:
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+            except Exception as e2:
+                msg2 = re.sub(r"\x1b\[[0-9;]*m", "", str(e2))
+                raise HTTPException(status_code=400, detail=msg2[:300] or "Failed to extract media")
+        else:
+            raise HTTPException(status_code=400, detail=msg[:300] or "Failed to extract media")
 
     if not info:
         raise HTTPException(status_code=404, detail="No media found")
