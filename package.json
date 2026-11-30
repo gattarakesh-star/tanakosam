@@ -51,8 +51,8 @@
     "build:apk": "cd android && gradlew.bat assembleRelease",
     "backend": "backend\\venv\\Scripts\\uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000 --reload",
     "backend:test": "backend\\venv\\Scripts\\pytest backend/tests/test_api.py -v",
-    "build": "expo export -p web",
-    "vercel-build": "expo export -p web"
+    "build": "expo export -p web --output-dir dist",
+    "vercel-build": "expo export -p web --output-dir dist"
   },
   "private": true
 }
