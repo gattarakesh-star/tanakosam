@@ -182,11 +182,16 @@ def extract(req: ExtractRequest):
         raise HTTPException(status_code=400, detail="URL is required")
     if not is_supported(url):
         raise HTTPException(status_code=400, detail="Unsupported URL. Use YouTube, Instagram, X/Twitter, or Facebook links.")
+
+    is_playlist_page = "youtube.com/playlist?" in url.lower() or bool(re.search(r"[?&]list=RD[\w-]+", url))
+    if is_playlist_page:
+        m = re.search(r"[?&]list=([\w-]+)", url)
+        if m:
+            url = f"https://www.youtube.com/playlist?list={m.group(1)}"
+
     cached = _cache_get(url)
     if cached:
         return cached
-
-    is_playlist_page = "youtube.com/playlist?" in url.lower()
 
     ydl_opts = {
         "quiet": True,
@@ -201,19 +206,19 @@ def extract(req: ExtractRequest):
     if is_playlist_page:
         ydl_opts["extract_flat"] = True
         ydl_opts["playlistend"] = 50
-        ydl_opts["extractor_args"] = {"youtubetab": {"skip": ["authcheck"]}}
+        # IMPORTANT: do NOT skip authcheck for mixes/RD playlists; webpage session sets required consent cookies.
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-        # Retry playlist with alternate options on 403/API errors
         if is_playlist_page and ("403" in msg or "Unable to download API page" in msg):
             retry_opts = {**ydl_opts}
             retry_opts.pop("extractor_args", None)
             retry_opts["extract_flat"] = True
-            retry_opts["extractor_args"] = {"youtube": {"player_client": ["mweb", "web"]}}
+            # Force full session: webpage first, then API with consent cookies.
+            retry_opts["extractor_args"] = {"youtubetab": {"skip": []}}
             try:
                 with yt_dlp.YoutubeDL(retry_opts) as ydl:
                     info = ydl.extract_info(url, download=False)
