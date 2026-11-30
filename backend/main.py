@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
@@ -56,8 +57,34 @@ def cookies_args() -> dict:
             return {"cookiefile": _writable_cookie_path(path)}
     return {}
 
+EXTRACT_CACHE_TTL = 600  # 10 minutes
+_extract_cache: dict[str, tuple[float, dict]] = {}
+
+def _cache_get(url: str) -> dict | None:
+    hit = _extract_cache.get(url)
+    if not hit:
+        return None
+    ts, payload = hit
+    if time.time() - ts > EXTRACT_CACHE_TTL:
+        _extract_cache.pop(url, None)
+        return None
+    return payload
+
+def _cache_put(url: str, payload: dict) -> None:
+    if len(_extract_cache) >= 32:
+        oldest = min(_extract_cache.items(), key=lambda kv: kv[1][0])[0]
+        _extract_cache.pop(oldest, None)
+    _extract_cache[url] = (time.time(), payload)
+
+def _estimate_size_bytes(f: dict, duration: float) -> int | None:
+    tbr = f.get("tbr") or 0
+    if tbr and duration:
+        return int(tbr * 1000 * duration / 8)
+    return None
+
 def pick_formats(info: dict) -> list[dict[str, Any]]:
     formats = info.get("formats") or []
+    duration = info.get("duration") or 0
     out = []
     seen = set()
 
@@ -86,7 +113,7 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
                 "quality": quality,
                 "ext": ext if ext in ["mp4", "webm", "mkv", "mov"] else "mp4",
                 "url": url,
-                "size": f.get("filesize") or f.get("filesize_approx"),
+                "size": f.get("filesize") or f.get("filesize_approx") or _estimate_size_bytes(f, f.get("duration") or duration),
                 "type": "video",
                 "height": int(height),
                 "has_audio": has_audio,
@@ -104,7 +131,7 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
                 "quality": label,
                 "ext": "mp3" if ext == "mp3" else ext,
                 "url": url,
-                "size": f.get("filesize") or f.get("filesize_approx"),
+                "size": f.get("filesize") or f.get("filesize_approx") or _estimate_size_bytes(f, f.get("duration") or duration),
                 "type": "audio",
                 "height": 0,
                 "has_audio": True,
@@ -155,6 +182,9 @@ def extract(req: ExtractRequest):
         raise HTTPException(status_code=400, detail="URL is required")
     if not is_supported(url):
         raise HTTPException(status_code=400, detail="Unsupported URL. Use YouTube, Instagram, X/Twitter, or Facebook links.")
+    cached = _cache_get(url)
+    if cached:
+        return cached
 
     ydl_opts = {
         "quiet": True,
@@ -190,34 +220,8 @@ def extract(req: ExtractRequest):
             "type": "video",
         }]
 
-    # Best-effort size enrichment for formats missing size.
-    import urllib.request
-    from concurrent.futures import ThreadPoolExecutor
 
-    def _head_size(f):
-        if f.get("size"):
-            return None
-        furl = f.get("url")
-        if not furl or not furl.startswith("http"):
-            return None
-        try:
-            req = urllib.request.Request(furl, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                cl = resp.headers.get("Content-Length")
-                if cl and cl.isdigit():
-                    return int(cl)
-        except Exception:
-            return None
-        return None
-
-    targets = formats[:8]
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        results = list(ex.map(_head_size, targets))
-    for f, size in zip(targets, results):
-        if size and not f.get("size"):
-            f["size"] = size
-
-    return {
+    response = {
         "title": info.get("title"),
         "thumbnail": info.get("thumbnail"),
         "platform": info.get("extractor_key") or info.get("extractor"),
@@ -226,6 +230,8 @@ def extract(req: ExtractRequest):
         "sourceUrl": url,
         "formats": formats,
     }
+    _cache_put(url, response)
+    return response
 
 def _cleanup_path(path: str):
     try:
