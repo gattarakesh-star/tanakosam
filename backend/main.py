@@ -186,7 +186,11 @@ def extract(req: ExtractRequest):
     is_playlist_page = "youtube.com/playlist?" in url.lower() or bool(re.search(r"[?&]list=RD[\w-]+", url))
     if is_playlist_page:
         m = re.search(r"[?&]list=([\w-]+)", url)
-        if m:
+        list_id = m.group(1) if m else ""
+        if list_id.startswith("RD"):
+            # RD mixes are unviewable as /playlist?list=; keep original URL form.
+            pass
+        elif m:
             url = f"https://www.youtube.com/playlist?list={m.group(1)}"
 
     cached = _cache_get(url)
