@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -62,7 +63,7 @@ def cookies_args() -> dict:
         args["proxy"] = proxy
     return args
 
-EXTRACT_CACHE_TTL = 600  # 10 minutes
+EXTRACT_CACHE_TTL = 1800  # 30 minutes; YouTube format URLs usually live for hours
 _extract_cache: dict[str, tuple[float, dict]] = {}
 
 def _cache_get(url: str) -> dict | None:
@@ -88,6 +89,7 @@ YOUTUBE_PLAYER_CLIENT_FALLBACKS = [
     ["tv_downgraded", "tv"],         # TV clients usually do not need a web PO token
     ["web_embedded", "web"],         # last resort with PO token provider, if present
 ]
+_LAST_GOOD_CLIENTS: list[str] | None = None  # remembered winning player clients
 
 def _with_youtube_player_clients(opts: dict, clients: list[str]) -> dict:
     attempt = dict(opts)
@@ -99,9 +101,24 @@ def _with_youtube_player_clients(opts: dict, clients: list[str]) -> dict:
     return attempt
 
 def _extract_info_with_fallback(url: str, opts: dict, *, youtube_video: bool = False, do_download: bool = False, cleanup_dir: str | None = None) -> dict:
-    attempts: list[dict] = [opts]
+    global _LAST_GOOD_CLIENTS
+    attempts: list[dict] = []
+    if youtube_video and _LAST_GOOD_CLIENTS:
+        attempts.append(_with_youtube_player_clients(opts, list(_LAST_GOOD_CLIENTS)))
+    attempts.append(opts)
     if youtube_video:
         attempts.extend(_with_youtube_player_clients(opts, clients) for clients in YOUTUBE_PLAYER_CLIENT_FALLBACKS)
+    # Avoid retrying the same client configuration twice in one call.
+    seen_clients: set[tuple[str, ...]] = set()
+    deduped: list[dict] = []
+    for attempt in attempts:
+        clients = tuple((attempt.get("extractor_args") or {}).get("youtube", {}).get("player_client") or ())
+        key = clients or ("default",)
+        if key in seen_clients:
+            continue
+        seen_clients.add(key)
+        deduped.append(attempt)
+    attempts = deduped
 
     last_error: Exception | None = None
     for attempt_opts in attempts:
@@ -112,6 +129,9 @@ def _extract_info_with_fallback(url: str, opts: dict, *, youtube_video: bool = F
                 if youtube_video and not do_download and not _has_usable_media(info):
                     last_error = Exception("No usable video/audio formats returned")
                     continue
+                if youtube_video:
+                    yt_args = (attempt_opts.get("extractor_args") or {}).get("youtube") or {}
+                    _LAST_GOOD_CLIENTS = list(yt_args.get("player_client") or []) or None
                 return info
             last_error = Exception("No media data returned")
         except Exception as e:
@@ -266,73 +286,6 @@ def health():
         "potProvider": pot,
         "potPluginLoaded": plugin_loaded,
     }
-
-@app.get("/api/debug/formats")
-def debug_formats(url: str = ""):
-    """TEMPORARY: raw yt-dlp format diagnostics for a single video URL."""
-    if not url or not is_supported(url):
-        raise HTTPException(status_code=400, detail="valid url required")
-    base_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "noplaylist": True,
-        "format": "all",
-        "js_runtimes": {"deno": {}},
-        "remote_components": ["ejs:github"],
-        **cookies_args(),
-    }
-    attempts = [("default", base_opts)]
-    if "youtube.com/watch" in url.lower() or "youtu.be/" in url.lower():
-        attempts.extend(
-            ("+".join(clients), _with_youtube_player_clients(base_opts, clients))
-            for clients in YOUTUBE_PLAYER_CLIENT_FALLBACKS
-        )
-
-    results = []
-    for name, opts in attempts:
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-            rows = []
-            for f in (info.get("formats") or []):
-                u = f.get("url") or ""
-                rows.append({
-                    "id": f.get("format_id"),
-                    "ext": f.get("ext"),
-                    "protocol": f.get("protocol"),
-                    "note": f.get("format_note"),
-                    "vcodec": f.get("vcodec"),
-                    "acodec": f.get("acodec"),
-                    "height": f.get("height"),
-                    "fps": f.get("fps"),
-                    "tbr": f.get("tbr"),
-                    "url_present": bool(u),
-                    "url_len": len(u),
-                    "url_prefix": u[:120],
-                    "usable": _is_usable_media_format(f),
-                })
-            top = {
-                "url_present": bool(info.get("url")),
-                "ext": info.get("ext"),
-                "protocol": info.get("protocol"),
-                "note": info.get("format_note"),
-                "vcodec": info.get("vcodec"),
-                "acodec": info.get("acodec"),
-                "height": info.get("height"),
-                "usable": _is_usable_media_format(info),
-            }
-            results.append({
-                "attempt": name,
-                "title": info.get("title"),
-                "count": len(rows),
-                "top_level": top,
-                "formats": rows[:30],
-            })
-        except Exception as e:
-            msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
-            results.append({"attempt": name, "error": msg[:400]})
-    return {"url": url, "results": results}
 
 @app.post("/api/extract")
 def extract(req: ExtractRequest):
@@ -546,3 +499,23 @@ def download(background_tasks: BackgroundTasks, url: str = "", title: str = "vid
     if not url.startswith("http://") and not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="Invalid URL")
     return RedirectResponse(url=url, status_code=302)
+
+
+def _keep_warm() -> None:
+    """Best-effort in-process ping. Render may suspend the whole process, so an
+    external scheduler is still recommended."""
+    import urllib.request
+    base = (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip().rstrip("/")
+    if base and not base.startswith(("http://", "https://")):
+        base = f"https://{base}"
+    if not base:
+        return
+    while True:
+        time.sleep(540)  # 9 min, under Render's 15-min idle timeout
+        try:
+            urllib.request.urlopen(f"{base}/health", timeout=20).close()
+        except Exception:
+            pass
+
+if os.getenv("KEEP_WARM", "1") == "1":
+    threading.Thread(target=_keep_warm, daemon=True).start()
