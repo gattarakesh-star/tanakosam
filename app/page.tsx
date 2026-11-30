@@ -22,6 +22,25 @@ type ExtractResult = {
   sourceUrl: string;
 };
 
+type PlaylistEntry = {
+  id: string;
+  title: string;
+  url: string;
+  thumbnail?: string;
+  duration?: string | number;
+  author?: string;
+};
+
+type PlaylistResult = {
+  type: "playlist";
+  title?: string;
+  thumbnail?: string;
+  platform?: string;
+  author?: string;
+  sourceUrl: string;
+  entries: PlaylistEntry[];
+};
+
 const STORAGE_KEY = "tanakosam_backend_url";
 
 function detectPlatform(url: string): string {
@@ -83,7 +102,7 @@ function pickBestFormat(formats: Format[]): Format | null {
   return [...list].sort((a, b) => score(b) - score(a))[0];
 }
 
-async function extractMedia(backendUrl: string, url: string): Promise<ExtractResult> {
+async function extractMedia(backendUrl: string, url: string): Promise<ExtractResult | PlaylistResult> {
   const endpoint = `${normalizeBackendUrl(backendUrl)}/api/extract`;
   const res = await fetch(endpoint, {
     method: "POST",
@@ -95,7 +114,25 @@ async function extractMedia(backendUrl: string, url: string): Promise<ExtractRes
     throw new Error(data?.error?.message || data?.detail || data?.message || `Extraction failed (${res.status})`);
   }
 
-  // Support both simple and ChimtuDrop-like response shapes
+  if (data.type === "playlist" && Array.isArray(data.entries)) {
+    return {
+      type: "playlist",
+      title: data.title,
+      thumbnail: data.thumbnail,
+      platform: data.platform,
+      author: data.author,
+      sourceUrl: data.sourceUrl || url,
+      entries: data.entries.map((e: any, i: number) => ({
+        id: String(e.id || i),
+        title: e.title || `Item ${i + 1}`,
+        url: e.url || "",
+        thumbnail: e.thumbnail,
+        duration: e.duration,
+        author: e.author,
+      })).filter((e: PlaylistEntry) => e.url),
+    };
+  }
+
   const rawFormats: any[] = data.formats || data.items?.[0]?.qualities || data.items || [];
   const formats: Format[] = rawFormats.map((f: any, i: number) => {
     const urlVal = f.url || f.direct_url || f.downloadUrl || "";
@@ -111,7 +148,6 @@ async function extractMedia(backendUrl: string, url: string): Promise<ExtractRes
     };
   }).filter(f => f.url);
 
-  // If no formats but top-level download url exists
   if (!formats.length && (data.downloadUrl || data.url || data.download_url)) {
     formats.push({
       id: "default",
@@ -140,6 +176,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ExtractResult | null>(null);
+  const [playlist, setPlaylist] = useState<PlaylistResult | null>(null);
   const [selected, setSelected] = useState<string>("");
   const [downloadMode, setDownloadMode] = useState<"video" | "audio" | "thumbnail">("video");
 
@@ -196,13 +233,45 @@ export default function Home() {
     setError("");
     setLoading(true);
     setResult(null);
+    setPlaylist(null);
     setSelected("");
+    setDownloadMode("video");
     try {
       const data = await extractMedia(backendUrl, trimmed);
-      if (!data.formats.length) throw new Error("No downloadable formats found for this link.");
-      setResult(data);
-      const best = pickBestFormat(data.formats);
-      if (best) setSelected(best.id);
+      if ("type" in data && data.type === "playlist") {
+        if (!data.entries.length) throw new Error("No playlist entries found.");
+        setPlaylist(data);
+      } else {
+        const r = data as ExtractResult;
+        if (!r.formats.length) throw new Error("No downloadable formats found for this link.");
+        setResult(r);
+        const best = pickBestFormat(r.formats);
+        if (best) setSelected(best.id);
+      }
+    } catch (e: any) {
+      setError(e?.message || "Failed to fetch media. Check the link or backend.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const onSelectPlaylistEntry = async (entryUrl: string) => {
+    setUrl(entryUrl);
+    setPlaylist(null);
+    setResult(null);
+    setError("");
+    setLoading(true);
+    try {
+      const data = await extractMedia(backendUrl, entryUrl);
+      if ("type" in data && data.type === "playlist") {
+        setPlaylist(data);
+      } else {
+        const r = data as ExtractResult;
+        if (!r.formats.length) throw new Error("No downloadable formats found for this link.");
+        setResult(r);
+        const best = pickBestFormat(r.formats);
+        if (best) setSelected(best.id);
+      }
     } catch (e: any) {
       setError(e?.message || "Failed to fetch media. Check the link or backend.");
     } finally {
@@ -324,6 +393,46 @@ export default function Home() {
             </div>
           )}
         </section>
+
+        {playlist && (
+          <section className="mt-6 rounded-2xl border border-border bg-card p-5 md:p-6">
+            <div className="flex flex-col gap-4 sm:flex-row">
+              {playlist.thumbnail ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={playlist.thumbnail} alt="" className="h-44 w-full rounded-xl object-cover sm:w-72 bg-bg" />
+              ) : (
+                <div className="h-44 w-full rounded-xl bg-bg sm:w-72" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-xs text-accent2">{playlist.platform || "Playlist"}</div>
+                <h2 className="mt-1 text-lg font-medium leading-snug break-words">{playlist.title || "Playlist"}</h2>
+                {playlist.author && <p className="mt-1 text-sm text-muted">{playlist.author}</p>}
+                <p className="mt-2 text-sm text-muted">{playlist.entries.length} videos{playlist.entries.length >= 50 ? " (showing first 50)" : ""}</p>
+              </div>
+            </div>
+            <div className="mt-5 space-y-2">
+              {playlist.entries.map((entry, i) => (
+                <button
+                  key={entry.id + "-" + i}
+                  onClick={() => onSelectPlaylistEntry(entry.url)}
+                  className="flex w-full items-center gap-3 rounded-xl border border-border bg-bg/30 p-3 text-left hover:border-accent/30 transition"
+                >
+                  {entry.thumbnail ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={entry.thumbnail} alt="" className="h-16 w-28 rounded-lg object-cover bg-bg shrink-0" />
+                  ) : (
+                    <div className="h-16 w-28 rounded-lg bg-bg shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium line-clamp-2">{entry.title}</div>
+                    <div className="mt-1 text-xs text-muted">{[entry.author, formatDuration(entry.duration)].filter(Boolean).join(" • ")}</div>
+                  </div>
+                  <div className="text-xs text-accent2 shrink-0">Fetch →</div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {result && (
           <section className="mt-6 rounded-2xl border border-border bg-card p-5 md:p-6">

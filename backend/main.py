@@ -186,17 +186,22 @@ def extract(req: ExtractRequest):
     if cached:
         return cached
 
+    is_playlist_page = "youtube.com/playlist?" in url.lower()
+
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "noplaylist": True,
-        # Preference only; do not force a strict format selector that can fail extraction.
+        "noplaylist": not is_playlist_page,
         "format_sort": ["res:1080", "fps", "codec:h264"],
         "js_runtimes": {"deno": {}},
         "remote_components": ["ejs:github"],
         **cookies_args(),
     }
+    if is_playlist_page:
+        ydl_opts["extract_flat"] = "in_playlist"
+        ydl_opts["playlistend"] = 50
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -206,6 +211,37 @@ def extract(req: ExtractRequest):
 
     if not info:
         raise HTTPException(status_code=404, detail="No media found")
+
+    if info.get("_type") == "playlist" or (is_playlist_page and "entries" in info):
+        entries = []
+        for e in (info.get("entries") or []):
+            if not e:
+                continue
+            vid = e.get("id") or ""
+            entry_url = e.get("url") or e.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
+            thumb = e.get("thumbnail")
+            thumbs = e.get("thumbnails") or []
+            if not thumb and thumbs:
+                thumb = thumbs[-1].get("url")
+            entries.append({
+                "id": str(vid or len(entries)),
+                "title": e.get("title") or "Untitled",
+                "url": entry_url,
+                "thumbnail": thumb,
+                "duration": e.get("duration"),
+                "author": e.get("uploader") or e.get("channel"),
+            })
+        response = {
+            "type": "playlist",
+            "title": info.get("title") or "Playlist",
+            "thumbnail": info.get("thumbnail"),
+            "platform": info.get("extractor_key") or info.get("extractor") or "YouTube",
+            "author": info.get("uploader") or info.get("channel"),
+            "sourceUrl": url,
+            "entries": entries,
+        }
+        _cache_put(url, response)
+        return response
 
     formats = pick_formats(info)
     # If yt-dlp gives a single direct url
