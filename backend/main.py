@@ -210,7 +210,7 @@ def _cleanup_path(path: str):
         pass
 
 @app.get("/api/download")
-def download(background_tasks: BackgroundTasks, url: str = "", title: str = "video", ext: str = "mp4", source: str = "", format_id: str = ""):
+def download(background_tasks: BackgroundTasks, url: str = "", title: str = "video", ext: str = "mp4", source: str = "", format_id: str = "", mode: str = "video"):
     # Server-side merged download when source (original page URL) is provided.
     if source:
         if not is_supported(source):
@@ -218,16 +218,22 @@ def download(background_tasks: BackgroundTasks, url: str = "", title: str = "vid
         tmpdir = tempfile.mkdtemp(prefix="dl-")
         outtmpl = os.path.join(tmpdir, "%(title).80s.%(ext)s")
         fmt = "bv*+ba/best"
-        if format_id and format_id.isdigit():
-            # Requested height like 1080
-            pass
-        if format_id:
-            # If frontend passes a height label like "1080p" or "1080"
+        ydl_opts_extra = {}
+        if mode == "audio" or format_id == "bestaudio":
+            fmt = "bestaudio/best"
+            ydl_opts_extra = {
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+            }
+        elif format_id:
             m = re.match(r"^(\d{3,4})p?$", format_id)
             if m:
                 h = m.group(1)
                 fmt = f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/best"
-            elif format_id not in ("direct", "default"):
+            elif format_id not in ("direct", "default", "best"):
                 fmt = f"{format_id}+bestaudio/{format_id}/bv*+ba/best"
         ydl_opts = {
             "quiet": True,
@@ -240,6 +246,7 @@ def download(background_tasks: BackgroundTasks, url: str = "", title: str = "vid
             "js_runtimes": {"deno": {}},
             "remote_components": ["ejs:github"],
             **cookies_args(),
+            **ydl_opts_extra,
         }
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:

@@ -141,6 +141,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<ExtractResult | null>(null);
   const [selected, setSelected] = useState<string>("");
+  const [downloadMode, setDownloadMode] = useState<"video" | "audio" | "thumbnail">("video");
 
   useEffect(() => {
     const saved = localStorage.getItem(STORAGE_KEY) || process.env.NEXT_PUBLIC_BACKEND_URL || "https://tanakosam-backend.onrender.com";
@@ -148,10 +149,26 @@ export default function Home() {
   }, []);
 
   const platform = useMemo(() => detectPlatform(url), [url]);
+  const visibleFormats = useMemo(() => {
+    if (!result) return [];
+    if (downloadMode === "audio") return result.formats.filter(f => f.type === "audio");
+    if (downloadMode === "thumbnail") return [];
+    return result.formats.filter(f => f.type !== "audio");
+  }, [result, downloadMode]);
+
   const selectedFormat = useMemo(
-    () => result?.formats.find(f => f.id === selected) || null,
-    [result, selected]
+    () => visibleFormats.find(f => f.id === selected) || null,
+    [visibleFormats, selected]
   );
+
+  useEffect(() => {
+    if (downloadMode === "thumbnail") { setSelected(""); return; }
+    if (!visibleFormats.length) { setSelected(""); return; }
+    if (!visibleFormats.some(f => f.id === selected)) {
+      const best = pickBestFormat(visibleFormats);
+      setSelected(best?.id || visibleFormats[0].id);
+    }
+  }, [downloadMode, visibleFormats]);
 
   const saveBackend = () => {
     const v = normalizeBackendUrl(backendUrl);
@@ -194,15 +211,26 @@ export default function Home() {
   };
 
   const onDownload = () => {
+    if (downloadMode === "thumbnail") {
+      if (!result?.thumbnail) return;
+      const a = document.createElement("a");
+      a.href = result.thumbnail;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
     if (!selectedFormat?.url) return;
     const base = normalizeBackendUrl(backendUrl);
     const title = (result?.title || "video").slice(0, 80);
-    const ext = selectedFormat.ext || "mp4";
+    const ext = downloadMode === "audio" ? "mp3" : (selectedFormat.ext || "mp4");
     const formatId = selectedFormat.quality || selectedFormat.label || selectedFormat.id;
     const source = result?.sourceUrl || url;
-    // Use server-side merge for video to guarantee audio at high quality.
     const href = base
-      ? `${base}/api/download?source=${encodeURIComponent(source)}&format_id=${encodeURIComponent(formatId)}&title=${encodeURIComponent(title)}&ext=${encodeURIComponent(ext)}`
+      ? `${base}/api/download?source=${encodeURIComponent(source)}&format_id=${encodeURIComponent(formatId)}&title=${encodeURIComponent(title)}&ext=${encodeURIComponent(ext)}&mode=${encodeURIComponent(downloadMode)}`
       : selectedFormat.url;
     const a = document.createElement("a");
     a.href = href;
@@ -315,35 +343,61 @@ export default function Home() {
             </div>
 
             <div className="mt-5">
-              <div className="mb-2 text-sm text-muted">Choose quality</div>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {result.formats.map(f => (
-                  <button
-                    key={f.id}
-                    onClick={() => setSelected(f.id)}
-                    className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition ${
-                      selected === f.id ? "border-accent bg-accent/10" : "border-border bg-bg/30 hover:border-accent/30"
-                    }`}
-                  >
-                    <div>
-                      <div className="text-sm font-medium">{f.label}</div>
-                      <div className="text-xs text-muted uppercase">{f.ext || "mp4"}{f.type === "audio" ? " • audio" : ""}</div>
-                    </div>
-                    <div className="text-xs text-muted">{formatBytes(f.size)}</div>
-                  </button>
-                ))}
-              </div>
+              <div className="mb-2 text-sm text-muted">Download type</div>
+              <select
+                value={downloadMode}
+                onChange={(e) => setDownloadMode(e.target.value as "video" | "audio" | "thumbnail")}
+                className="w-full rounded-xl border border-border bg-bg px-4 py-3 text-sm outline-none focus:border-accent/60"
+              >
+                <option value="video">Video + Audio</option>
+                <option value="audio">Audio Only</option>
+                <option value="thumbnail">Thumbnail</option>
+              </select>
             </div>
+
+            {downloadMode !== "thumbnail" && (
+              <div className="mt-5">
+                <div className="mb-2 text-sm text-muted">{downloadMode === "audio" ? "Choose audio quality" : "Choose video quality"}</div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {visibleFormats.map(f => (
+                    <button
+                      key={f.id}
+                      onClick={() => setSelected(f.id)}
+                      className={`flex items-center justify-between rounded-xl border px-4 py-3 text-left transition ${
+                        selected === f.id ? "border-accent bg-accent/10" : "border-border bg-bg/30 hover:border-accent/30"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-sm font-medium">{f.label}</div>
+                        <div className="text-xs text-muted uppercase">{f.ext || "mp4"}{f.type === "audio" ? " • audio" : ""}</div>
+                      </div>
+                      <div className="text-xs text-muted">{formatBytes(f.size) || (f.type === "audio" ? "" : "")}</div>
+                    </button>
+                  ))}
+                  {!visibleFormats.length && (
+                    <div className="text-sm text-muted">No formats available for this mode.</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {downloadMode === "thumbnail" && result.thumbnail && (
+              <div className="mt-5">
+                <div className="mb-2 text-sm text-muted">Thumbnail preview</div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={result.thumbnail} alt="Thumbnail" className="max-h-80 w-full rounded-xl object-contain bg-bg" />
+              </div>
+            )}
 
             <div className="mt-5 flex flex-col gap-3 sm:flex-row">
               <button
                 onClick={onDownload}
-                disabled={!selectedFormat}
+                disabled={downloadMode === "thumbnail" ? !result.thumbnail : !selectedFormat}
                 className="rounded-xl bg-accent px-6 py-3.5 text-sm font-medium text-white hover:opacity-90 transition disabled:opacity-50"
               >
-                Download {selectedFormat?.label ? `(${selectedFormat.label})` : ""}
+                {downloadMode === "thumbnail" ? "Download Thumbnail" : `Download ${selectedFormat?.label ? `(${selectedFormat.label})` : ""}`}
               </button>
-              {selectedFormat?.url && (
+              {downloadMode !== "thumbnail" && selectedFormat?.url && (
                 <a href={selectedFormat.url} target="_blank" rel="noopener noreferrer" className="rounded-xl border border-border px-6 py-3.5 text-center text-sm text-muted hover:text-text transition">
                   Open direct link
                 </a>
