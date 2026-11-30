@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 import yt_dlp
 
@@ -74,6 +74,9 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
         has_audio = acodec not in (None, "none")
 
         if has_video:
+            # Skip video-only streams to avoid silent downloads; prefer combined formats.
+            if not has_audio:
+                continue
             label = f"{height}p" if height else (f.get("format_note") or f.get("resolution") or "Video")
             quality = f"{height}p" if height else label
             key = ("video", int(height), ext, format_id)
@@ -204,21 +207,7 @@ def extract(req: ExtractRequest):
 def download(url: str, title: str = "video", ext: str = "mp4"):
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
-    # Simple redirect/proxy behavior: for direct URLs, redirect. For safety, only allow http(s).
     if not url.startswith("http://") and not url.startswith("https://"):
         raise HTTPException(status_code=400, detail="Invalid URL")
-    # Stream through backend to avoid CORS/download issues
-    import urllib.request
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        resp = urllib.request.urlopen(req, timeout=30)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Download failed: {str(e)[:200]}")
-
-    filename = re.sub(r"[^a-zA-Z0-9._-]+", "_", title).strip("._") or "video"
-    ext = re.sub(r"[^a-zA-Z0-9]+", "", ext) or "mp4"
-    headers = {
-        "Content-Disposition": f'attachment; filename="{filename}.{ext}"'
-    }
-    content_type = resp.headers.get("Content-Type", "application/octet-stream")
-    return StreamingResponse(resp, media_type=content_type, headers=headers)
+    # Redirect to CDN URL for full-speed download (avoids Render bandwidth bottleneck).
+    return RedirectResponse(url=url, status_code=302)
