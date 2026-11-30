@@ -137,7 +137,7 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "cookiesLoaded": bool(cookies_args().get("cookiefile"))}
 
 @app.post("/api/extract")
 def extract(req: ExtractRequest):
