@@ -241,7 +241,15 @@ def extract(req: ExtractRequest):
             if not e:
                 continue
             vid = e.get("id") or ""
-            entry_url = e.get("url") or e.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
+            raw = e.get("url") or ""
+            if raw.startswith("http"):
+                entry_url = raw
+            elif vid:
+                entry_url = f"https://www.youtube.com/watch?v={vid}"
+            elif raw:
+                entry_url = f"https://www.youtube.com/watch?v={raw}"
+            else:
+                entry_url = e.get("webpage_url") or ""
             thumb = e.get("thumbnail")
             thumbs = e.get("thumbnails") or []
             if not thumb and thumbs:
@@ -254,6 +262,8 @@ def extract(req: ExtractRequest):
                 "duration": e.get("duration"),
                 "author": e.get("uploader") or e.get("channel"),
             })
+        if not entries:
+            raise HTTPException(status_code=400, detail="Playlist found but no entries could be extracted. Try again or use a different playlist.")
         response = {
             "type": "playlist",
             "title": info.get("title") or "Playlist",
