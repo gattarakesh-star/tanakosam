@@ -267,6 +267,73 @@ def health():
         "potPluginLoaded": plugin_loaded,
     }
 
+@app.get("/api/debug/formats")
+def debug_formats(url: str = ""):
+    """TEMPORARY: raw yt-dlp format diagnostics for a single video URL."""
+    if not url or not is_supported(url):
+        raise HTTPException(status_code=400, detail="valid url required")
+    base_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "format": "all",
+        "js_runtimes": {"deno": {}},
+        "remote_components": ["ejs:github"],
+        **cookies_args(),
+    }
+    attempts = [("default", base_opts)]
+    if "youtube.com/watch" in url.lower() or "youtu.be/" in url.lower():
+        attempts.extend(
+            ("+".join(clients), _with_youtube_player_clients(base_opts, clients))
+            for clients in YOUTUBE_PLAYER_CLIENT_FALLBACKS
+        )
+
+    results = []
+    for name, opts in attempts:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            rows = []
+            for f in (info.get("formats") or []):
+                u = f.get("url") or ""
+                rows.append({
+                    "id": f.get("format_id"),
+                    "ext": f.get("ext"),
+                    "protocol": f.get("protocol"),
+                    "note": f.get("format_note"),
+                    "vcodec": f.get("vcodec"),
+                    "acodec": f.get("acodec"),
+                    "height": f.get("height"),
+                    "fps": f.get("fps"),
+                    "tbr": f.get("tbr"),
+                    "url_present": bool(u),
+                    "url_len": len(u),
+                    "url_prefix": u[:120],
+                    "usable": _is_usable_media_format(f),
+                })
+            top = {
+                "url_present": bool(info.get("url")),
+                "ext": info.get("ext"),
+                "protocol": info.get("protocol"),
+                "note": info.get("format_note"),
+                "vcodec": info.get("vcodec"),
+                "acodec": info.get("acodec"),
+                "height": info.get("height"),
+                "usable": _is_usable_media_format(info),
+            }
+            results.append({
+                "attempt": name,
+                "title": info.get("title"),
+                "count": len(rows),
+                "top_level": top,
+                "formats": rows[:30],
+            })
+        except Exception as e:
+            msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
+            results.append({"attempt": name, "error": msg[:400]})
+    return {"url": url, "results": results}
+
 @app.post("/api/extract")
 def extract(req: ExtractRequest):
     url = req.url.strip()
