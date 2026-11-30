@@ -47,6 +47,7 @@ def _writable_cookie_path(path: str) -> str:
         return path
 
 def cookies_args() -> dict:
+    args: dict = {}
     configured = os.getenv("COOKIES_FILE", "cookies.txt")
     candidates = [configured]
     if not os.path.isabs(configured):
@@ -54,8 +55,12 @@ def cookies_args() -> dict:
         candidates.append(os.path.join(base, configured))
     for path in candidates:
         if path and os.path.exists(path):
-            return {"cookiefile": _writable_cookie_path(path)}
-    return {}
+            args["cookiefile"] = _writable_cookie_path(path)
+            break
+    proxy = os.getenv("PROXY") or os.getenv("YTDLP_PROXY")
+    if proxy:
+        args["proxy"] = proxy
+    return args
 
 EXTRACT_CACHE_TTL = 600  # 10 minutes
 _extract_cache: dict[str, tuple[float, dict]] = {}
