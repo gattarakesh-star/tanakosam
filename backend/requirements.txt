@@ -3,3 +3,4 @@ uvicorn[standard]==0.32.1
 yt-dlp>=2026.10.21
 pydantic==2.10.1
 python-multipart==0.0.12
+bgutil-ytdlp-pot-provider>=1.4.2
