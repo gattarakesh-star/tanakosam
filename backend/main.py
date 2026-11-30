@@ -160,21 +160,31 @@ def extract(req: ExtractRequest):
     if not is_supported(url):
         raise HTTPException(status_code=400, detail="Unsupported URL. Use YouTube, Instagram, X/Twitter, or Facebook links.")
 
-    ydl_opts = {
+    base_opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "noplaylist": True,
-        "format": "bestvideo+bestaudio/best",
-        "merge_output_format": "mp4",
         **cookies_args(),
     }
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except Exception as e:
-        msg = str(e)
+    format_attempts = ["bv*+ba/b", "bestvideo+bestaudio/best", "best"]
+    last_err = None
+    info = None
+    for fmt in format_attempts:
+        ydl_opts = {**base_opts, "format": fmt, "merge_output_format": "mp4"}
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if info:
+                    break
+        except Exception as e:
+            last_err = e
+            msg = str(e)
+            if "Requested format is not available" not in msg and "No video formats found" not in msg:
+                msg = re.sub(r"\x1b\[[0-9;]*m", "", msg)
+                raise HTTPException(status_code=400, detail=msg[:300] or "Failed to extract media")
+    if not info:
+        msg = str(last_err) if last_err else "Failed to extract media"
         msg = re.sub(r"\x1b\[[0-9;]*m", "", msg)
         raise HTTPException(status_code=400, detail=msg[:300] or "Failed to extract media")
 
