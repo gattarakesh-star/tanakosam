@@ -2,28 +2,31 @@
 
 Clean web downloader for **YouTube, Instagram, X/Twitter, and Facebook**.
 
-## Deploy frontend (Vercel)
+## Vercel (frontend)
 
-1. Import this repo into Vercel.
-2. Framework preset: **Next.js** (auto-detected).
-3. Deploy.
+1. Import this repo into Vercel as a **Next.js** project.
+2. Deploy. 
+
+### Zero-config for users
+
+Deploy the backend once, then set this in Vercel → Project Settings → Environment Variables:
+
+- `NEXT_PUBLIC_BACKEND_URL` = `https://your-backend.onrender.com`
+
+Redeploy. Users can then just paste a link and download - no settings needed.
 
 ## Backend (required for extraction)
 
-Vercel hosts the frontend only. Media extraction/download needs a backend running `yt-dlp` + `ffmpeg`.
+Vercel cannot run `yt-dlp`/`ffmpeg`. Deploy the included `backend/` separately.
 
-### Deploy backend on Render
+### Render (easy)
 
-1. Create a new **Web Service** from this repo.
-2. Root directory: `backend`
-3. Build command: `pip install -r requirements.txt`
-4. Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-5. Add env var if needed: `COOKIES_FILE=cookies.txt` (optional, for YouTube age/region/login-gated videos)
+- Use `render.yaml` in this repo, or create a Web Service with:
+  - Root directory: `backend`
+  - Build: `pip install -r requirements.txt`
+  - Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- Optional env: `COOKIES_FILE=cookies.txt`
 
-### YouTube cookies (optional)
+### YouTube cookies
 
-If YouTube extraction fails, export your browser cookies as `cookies.txt` and provide it to the backend via `COOKIES_FILE`. Do **not** commit cookies to git.
-
-## Configure
-
-Open the deployed site → **Settings** → paste your backend URL (e.g. `https://your-backend.onrender.com`) → Save.
+If YouTube extraction fails, provide `cookies.txt` to the backend (secret file/mount) and set `COOKIES_FILE`. Do **not** commit cookies.

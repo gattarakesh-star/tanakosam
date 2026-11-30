@@ -4,6 +4,7 @@ out
 dist
 .env
 .env.*
+!.env.example
 .vercel
 *.log
 backend/__pycache__

@@ -238,8 +238,11 @@ export default function Home() {
           <section className="mb-6 rounded-2xl border border-border bg-card p-5 shadow-glow">
             <h2 className="text-sm font-medium">Backend URL</h2>
             <p className="mt-1 text-xs text-muted">
-              Vercel hosts this frontend. Media extraction needs a backend (FastAPI + yt-dlp). Deploy the included <code className="text-accent2">backend/</code> to Render/Railway and paste its URL here.
+              Media extraction runs on a backend (FastAPI + yt-dlp). The site owner can set <code className="text-accent2">NEXT_PUBLIC_BACKEND_URL</code> in Vercel, or you can paste a backend URL here.
             </p>
+            <a href="https://render.com/deploy" target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-xs text-accent2 hover:underline">
+              Deploy backend on Render →
+            </a>
             <div className="mt-3 flex flex-col gap-3 sm:flex-row">
               <input
                 value={backendUrl}
