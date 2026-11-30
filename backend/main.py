@@ -61,92 +61,81 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
     out = []
     seen = set()
 
-    # Prefer mp4 video+audio combined formats, then best others
     for f in formats:
         url = f.get("url")
         if not url:
             continue
         vcodec = f.get("vcodec")
         acodec = f.get("acodec")
-        ext = f.get("ext") or "mp4"
-        height = f.get("height")
+        ext = (f.get("ext") or "mp4").lower()
+        height = f.get("height") or 0
         format_id = str(f.get("format_id") or f.get("format") or len(out))
-        if format_id in seen:
-            continue
+        has_video = vcodec not in (None, "none")
+        has_audio = acodec not in (None, "none")
 
-        # Combined audio+video
-        if vcodec != "none" and acodec != "none" and height:
-            label = f"{height}p"
-            key = ("video", height, ext)
+        if has_video:
+            label = f"{height}p" if height else (f.get("format_note") or f.get("resolution") or "Video")
+            quality = f"{height}p" if height else label
+            key = ("video", int(height), ext, format_id)
             if key in seen:
                 continue
             seen.add(key)
-            seen.add(format_id)
             out.append({
                 "id": format_id,
                 "label": label,
-                "quality": label,
-                "ext": ext,
+                "quality": quality,
+                "ext": ext if ext in ["mp4", "webm", "mkv", "mov"] else "mp4",
                 "url": url,
                 "size": f.get("filesize") or f.get("filesize_approx"),
                 "type": "video",
-                "height": height,
+                "height": int(height),
+                "has_audio": has_audio,
             })
-
-    # Audio-only
-    for f in formats:
-        url = f.get("url")
-        if not url:
-            continue
-        vcodec = f.get("vcodec")
-        acodec = f.get("acodec")
-        ext = f.get("ext") or "m4a"
-        if vcodec == "none" and acodec != "none":
+        elif has_audio:
             abr = f.get("abr") or 0
             label = f"Audio {int(abr)}kbps" if abr else "Audio"
-            fmt_id = str(f.get("format_id") or f"audio-{abr}-{ext}")
             key = ("audio", int(abr), ext)
             if key in seen:
                 continue
             seen.add(key)
             out.append({
-                "id": fmt_id,
+                "id": format_id,
                 "label": label,
                 "quality": label,
-                "ext": "mp3" if ext in ["mp3"] else ext,
+                "ext": "mp3" if ext == "mp3" else ext,
                 "url": url,
                 "size": f.get("filesize") or f.get("filesize_approx"),
                 "type": "audio",
+                "height": 0,
+                "has_audio": True,
             })
 
-    # Fallback: any format with url
-    if not out:
-        for f in formats:
-            url = f.get("url")
-            if not url:
-                continue
-            ext = f.get("ext") or "mp4"
-            label = f.get("format_note") or f.get("resolution") or ext
-            out.append({
-                "id": str(f.get("format_id") or len(out)),
-                "label": label,
-                "quality": label,
-                "ext": ext,
-                "url": url,
-                "size": f.get("filesize") or f.get("filesize_approx"),
-                "type": "audio" if f.get("vcodec") == "none" else "video",
-            })
+    if not out and info.get("url"):
+        out.append({
+            "id": "direct",
+            "label": info.get("format_note") or info.get("resolution") or "Video",
+            "quality": info.get("format_note") or "Video",
+            "ext": info.get("ext") or "mp4",
+            "url": info["url"],
+            "size": info.get("filesize") or info.get("filesize_approx"),
+            "type": "video",
+            "height": info.get("height") or 0,
+            "has_audio": True,
+        })
 
-    # Dedupe by label+ext, sort by height desc
+    # Prefer combined video+audio, then video, then audio
+    out.sort(key=lambda x: (x.get("type") != "video", not x.get("has_audio", False), -(x.get("height") or 0)))
     dedup = []
     seen2 = set()
-    for f in sorted(out, key=lambda x: (x.get("type") != "video", -(x.get("height") or 0), str(x.get("label")))):
+    for f in out:
         k = (f["label"], f["ext"], f["type"])
         if k in seen2:
             continue
         seen2.add(k)
-        dedup.append({k2: v2 for k2, v2 in f.items() if k2 != "height"})
+        clean = {k2: v2 for k2, v2 in f.items() if k2 not in ("height", "has_audio")}
+        dedup.append(clean)
     return dedup[:12]
+
 
 @app.get("/health")
 def health():
