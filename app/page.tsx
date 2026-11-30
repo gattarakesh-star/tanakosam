@@ -91,6 +91,18 @@ function formatBytes(size?: string | number): string {
   return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+function formatDuration(duration?: string | number): string {
+  if (duration === undefined || duration === null || duration === "") return "";
+  const n = typeof duration === "string" ? Number(duration) : duration;
+  if (!Number.isFinite(n) || n < 0) return "";
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const s = Math.floor(n % 60);
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
 function pickBestFormat(formats: Format[]): Format | null {
   if (!formats.length) return null;
   const video = formats.filter(f => f.type !== "audio" && f.type !== "image");
