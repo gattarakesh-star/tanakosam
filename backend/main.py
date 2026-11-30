@@ -109,6 +109,11 @@ def _extract_info_with_fallback(url: str, opts: dict, *, youtube_video: bool = F
             with yt_dlp.YoutubeDL(attempt_opts) as ydl:
                 info = ydl.extract_info(url, download=do_download)
             if info and (info.get("url") or info.get("formats") or info.get("entries")):
+                if youtube_video and not do_download:
+                    usable = info.get("url") or any(f.get("url") for f in (info.get("formats") or []))
+                    if not usable:
+                        last_error = Exception("No downloadable formats returned")
+                        continue
                 return info
             last_error = Exception("No media data returned")
         except Exception as e:
@@ -276,6 +281,9 @@ def extract(req: ExtractRequest):
         "no_warnings": True,
         "skip_download": True,
         "noplaylist": not is_playlist_page,
+        # We list available formats ourselves; avoid yt-dlp's default selector
+        # failing on sessions where only some formats are usable.
+        "format": "all",
         "format_sort": ["res:1080", "fps", "codec:h264"],
         "js_runtimes": {"deno": {}},
         "remote_components": ["ejs:github"],
