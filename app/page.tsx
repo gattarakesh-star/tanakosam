@@ -143,7 +143,7 @@ export default function Home() {
   const [selected, setSelected] = useState<string>("");
 
   useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY) || process.env.NEXT_PUBLIC_BACKEND_URL || "";
+    const saved = localStorage.getItem(STORAGE_KEY) || process.env.NEXT_PUBLIC_BACKEND_URL || "https://tanakosam-backend.onrender.com";
     if (saved) setBackendUrl(saved);
   }, []);
 
