@@ -109,11 +109,9 @@ def _extract_info_with_fallback(url: str, opts: dict, *, youtube_video: bool = F
             with yt_dlp.YoutubeDL(attempt_opts) as ydl:
                 info = ydl.extract_info(url, download=do_download)
             if info and (info.get("url") or info.get("formats") or info.get("entries")):
-                if youtube_video and not do_download:
-                    usable = info.get("url") or any(f.get("url") for f in (info.get("formats") or []))
-                    if not usable:
-                        last_error = Exception("No downloadable formats returned")
-                        continue
+                if youtube_video and not do_download and not _has_usable_media(info):
+                    last_error = Exception("No usable video/audio formats returned")
+                    continue
                 return info
             last_error = Exception("No media data returned")
         except Exception as e:
@@ -135,6 +133,21 @@ def _estimate_size_bytes(f: dict, duration: float) -> int | None:
         return int(tbr * 1000 * duration / 8)
     return None
 
+def _is_usable_media_format(f: dict) -> bool:
+    if not f.get("url"):
+        return False
+    ext = (f.get("ext") or "").lower()
+    if ext in ("mhtml", "sb", "jpg", "webp"):
+        return False
+    if "storyboard" in str(f.get("format_note") or "").lower():
+        return False
+    has_video = f.get("vcodec") not in (None, "none")
+    has_audio = f.get("acodec") not in (None, "none")
+    return has_video or has_audio
+
+def _has_usable_media(info: dict) -> bool:
+    return any(_is_usable_media_format(f) for f in (info.get("formats") or [])) or _is_usable_media_format(info)
+
 def pick_formats(info: dict) -> list[dict[str, Any]]:
     formats = info.get("formats") or []
     duration = info.get("duration") or 0
@@ -142,9 +155,9 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
     seen = set()
 
     for f in formats:
-        url = f.get("url")
-        if not url:
+        if not _is_usable_media_format(f):
             continue
+        url = f.get("url")
         vcodec = f.get("vcodec")
         acodec = f.get("acodec")
         ext = (f.get("ext") or "mp4").lower()
@@ -190,7 +203,7 @@ def pick_formats(info: dict) -> list[dict[str, Any]]:
                 "has_audio": True,
             })
 
-    if not out and info.get("url"):
+    if not out and _is_usable_media_format(info):
         out.append({
             "id": "direct",
             "label": info.get("format_note") or info.get("resolution") or "Video",
