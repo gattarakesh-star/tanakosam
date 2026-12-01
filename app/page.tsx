@@ -452,9 +452,11 @@ export default function Home() {
       return result.formats.filter((f) => f.type === "audio");
     }
 
-    if (downloadMode === "thumbnail") return [];
+    if (downloadMode === "video") {
+      return result.formats.filter((f) => f.type !== "audio");
+    }
 
-    return result.formats.filter((f) => f.type !== "audio");
+    return [];
   }, [result, downloadMode]);
 
   const selectedFormat = useMemo(
@@ -605,6 +607,11 @@ export default function Home() {
     }
   };
 
+  const isYouTube = useMemo(
+    () => /youtube|youtu\.be/i.test(result?.platform || result?.sourceUrl || ""),
+    [result]
+  );
+
   const onDownload = () => {
     if (downloadMode === "thumbnail") {
       if (!result?.thumbnail) return;
@@ -649,6 +656,23 @@ export default function Home() {
 
     const a = document.createElement("a");
     a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const onDirectDownload = () => {
+    if (!selectedFormat?.url) return;
+
+    const title = (result?.title || "video").slice(0, 80);
+    const ext = selectedFormat.ext || (selectedFormat.type === "audio" ? "m4a" : "mp4");
+
+    const a = document.createElement("a");
+    a.href = selectedFormat.url;
+    a.download = `${title}.${ext}`;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
 
@@ -729,7 +753,6 @@ export default function Home() {
             <label className="mt-5 block text-sm font-medium text-gray-300">
               Backend URL
             </label>
-
 
             <input
               value={backendUrl}
@@ -1129,7 +1152,7 @@ export default function Home() {
 
               {downloadMode !== "thumbnail" &&
                 selectedFormat?.url &&
-                !/youtube|youtu\.be/i.test(result.platform || result.sourceUrl) && (
+                !isYouTube && (
                   <a
                     href={selectedFormat.url}
                     target="_blank"
@@ -1141,6 +1164,29 @@ export default function Home() {
                   </a>
                 )}
             </div>
+
+            {/* Direct download (YouTube) */}
+            {downloadMode !== "thumbnail" &&
+              selectedFormat?.url &&
+              isYouTube && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={onDirectDownload}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-6 py-3.5 text-sm font-semibold text-emerald-300 transition hover:border-emerald-400/50 hover:bg-emerald-500/15 hover:text-emerald-200 sm:w-auto"
+                  >
+                    <Icon name="download" size={17} />
+                    Direct ⬇ {selectedFormat.label}
+                  </button>
+
+                  <p className="mt-2 text-xs leading-5 text-gray-500">
+                    Direct downloads straight from YouTube to your device — any file size, no
+                    server quota. 1080p and above are video-only (no audio); use the Download
+                    button above for merged files with sound. Direct links expire after a few
+                    hours — just Fetch again if the file fails to download.
+                  </p>
+                </div>
+              )}
           </section>
         )}
 
@@ -1151,4 +1197,3 @@ export default function Home() {
     </main>
   );
 }
-
